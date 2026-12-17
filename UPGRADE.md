@@ -1,3 +1,49 @@
+# Upgrade to 3.10
+
+Nothing has to be changed when updating, every change below is either automatic or opt-in.
+
+## Api calls share their connections
+
+Every api call of the module (config, version, pages, entities, sitemap) now goes through one shared http client,
+`\Flyo\Yii\Module::getHttpClient()`, instead of a new guzzle client per api object. On PHP 8.5 the client keeps its
+connections, dns lookups and tls sessions in a persistent curl share handle, so a request reuses the connection of an
+earlier request of the same PHP process or thread and saves the tls handshake to the api (roughly 30ms per call in our
+measurements). Below PHP 8.5 the calls of one request still share their connection.
+
+`guzzlehttp/guzzle` (`^7.3`) is now a direct requirement, it was already installed through `flyo/nitro-php`.
+
+If you create api objects yourself, pass the shared client to profit as well:
+
+```php
+-$api = new \Flyo\Api\EntitiesApi(null, \Flyo\Configuration::getDefaultConfiguration());
++$api = new \Flyo\Api\EntitiesApi(\Flyo\Yii\Module::getHttpClient(), \Flyo\Configuration::getDefaultConfiguration());
+```
+
+## Long-running workers (FrankenPHP worker mode, RoadRunner, Swoole)
+
+The new `Module::$configMemoryCacheDuration` keeps the nitro config in the memory of the process for that many
+seconds instead of requesting it in every `bootstrap()`. It is `0` (off) by default and has no effect in a classic php
+request, whose memory starts empty every time:
+
+```php
+'flyo' => [
+    'class' => \Flyo\Yii\Module::class,
+    'token' => 'YOUR_TOKEN',
++   'configMemoryCacheDuration' => YII_ENV_PROD ? 60 : 0,
+],
+```
+
+A new or renamed page in flyo shows up after at most this many seconds, keep it at `0` where editors have to see a
+change immediately (live edit, preview deployments).
+
+`Module::getVersionApi()` kept its answer in a static property, which a worker never reset: the version check of the
+server page cache would have compared against the content version of the worker's first request forever. The answer
+is now forgotten at the start of every `bootstrap()`, so it is cached for one request in every runtime.
+
+## `Module::getNitroConfig()` is protected
+
+It was private, a subclass can now override how the config is requested (the tests use it to count the api calls).
+
 # Upgrade to 3.4
 
 `flyo/nitro-php` is required in `^3.0` now, run `composer update flyo/nitro-php` when updating.

@@ -258,8 +258,9 @@ check, and in exchange every request resolves the config and the page against th
 ### `versionCheckInterval`
 
 Yii evaluates a cache dependency on **every read** of a cache entry, so by default the version api is asked once per
-request which reaches the origin. The answer is tiny, but php keeps no connection pool between requests, so it costs a
-dns lookup plus a tcp and a tls handshake before the request itself.
+request which reaches the origin. The answer is tiny, but before PHP 8.5 php keeps no connection pool between
+requests, so it costs a dns lookup plus a tcp and a tls handshake before the request itself (see
+[Api connections and long-running workers](#api-connections-and-long-running-workers) for PHP 8.5).
 
 `versionCheckInterval` reuses the last answer for that many **seconds**. It is `0` (off) by default:
 
@@ -316,6 +317,43 @@ disappear in that window:
 The value is stored in the cache which evaluates the dependency, so a shared cache (redis, memcached) means one call
 per interval for the whole cluster, a per node cache (file cache, and every serverless instance has its own) means one
 call per interval per node. A `DummyCache` stores nothing and therefore behaves exactly like `0`.
+
+## Api connections and long-running workers
+
+Every api call of the module (config, version, pages, entities, sitemap) goes through one shared http client,
+`\Flyo\Yii\Module::getHttpClient()`. On PHP 8.5 it keeps its connections, dns lookups and tls sessions in a persistent
+curl share handle (`curl_share_init_persistent()`), which outlives the request: the next request of the same PHP
+process or thread reuses the open connection instead of starting with a tls handshake to the api. This works with
+php-fpm, FrankenPHP and the php built-in server alike and needs no configuration. Below PHP 8.5 the calls of one
+request still share their connection.
+
+Use the same client for your own api calls to profit as well:
+
+```php
+$entity = (new \Flyo\Api\EntitiesApi(\Flyo\Yii\Module::getHttpClient()))->entityBySlug('my-slug');
+```
+
+### `configMemoryCacheDuration`
+
+A runtime which serves many requests with the same application process (the FrankenPHP worker mode, RoadRunner,
+Swoole) can keep the nitro config in memory instead of asking the config api in every `bootstrap()`.
+`configMemoryCacheDuration` keeps it for that many **seconds**, it is `0` (off) by default:
+
+```php
+'flyo' => [
+    'class' => \Flyo\Yii\Module::class,
+    'token' => 'YOUR_TOKEN',
+    'configMemoryCacheDuration' => YII_ENV_PROD ? 60 : 0, // seconds, 0 disables it
+],
+```
+
+The config lists the pages of the project and their routes, so a new or renamed page in flyo is picked up after at
+most this many seconds. As with `versionCheckInterval`, pick it against the cdn window in front of it, and keep it at
+`0` where editors have to see a change immediately (live edit, preview deployments). In a classic php request the
+memory starts empty every time, so the setting has no effect there.
+
+The version answer used by the version check is cached for one request only, also in a long-running worker, so a
+worker never keeps an old content version.
 
 ## Documentation
 

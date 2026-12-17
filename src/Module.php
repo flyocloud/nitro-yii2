@@ -9,6 +9,8 @@ use Flyo\Model\ConfigResponse;
 use Flyo\Model\Page;
 use Flyo\Model\VersionResponse;
 use Flyo\Yii\Cache\VersionCacheDependency;
+use GuzzleHttp\Client;
+use GuzzleHttp\ClientInterface;
 use Yii;
 use yii\base\BootstrapInterface;
 use yii\base\Event;
@@ -230,6 +232,49 @@ class Module extends BaseModule implements BootstrapInterface
         }
     }
 
+    /**
+     * @var int How many seconds the nitro config is kept in the memory of the PHP process, `0` turns it off.
+     *
+     * Only a runtime which serves many requests with the same application process keeps it between requests (for
+     * example the FrankenPHP worker mode, RoadRunner or Swoole), a classic PHP request starts empty every time. There
+     * it saves the config api request every page view would otherwise make in [[bootstrap()]]. A change in the cms
+     * (a new page for example) shows up after at most this many seconds.
+     */
+    public $configMemoryCacheDuration = 0;
+
+    /**
+     * @var array<string, array{0: int, 1: ConfigResponse}> The configs kept by [[$configMemoryCacheDuration]], indexed
+     * by token and host: expiry timestamp and config.
+     */
+    private static $memoryConfigs = [];
+
+    private static $httpClient;
+
+    /**
+     * The http client of every nitro api call.
+     *
+     * One client for all calls of a request instead of a new one per api object, so the calls share their connection.
+     * Since PHP 8.5 a persistent curl share handle keeps the connections, DNS lookups and TLS sessions alive across
+     * the requests of the same PHP thread too (also outside of a worker mode), so a request does not start with a
+     * new TLS handshake to the api.
+     */
+    public static function getHttpClient(): ClientInterface
+    {
+        if (self::$httpClient === null) {
+            $options = [];
+
+            if (function_exists('curl_share_init_persistent')) {
+                $options['curl'] = [
+                    CURLOPT_SHARE => curl_share_init_persistent([CURL_LOCK_DATA_CONNECT, CURL_LOCK_DATA_DNS, CURL_LOCK_DATA_SSL_SESSION]),
+                ];
+            }
+
+            self::$httpClient = new Client($options);
+        }
+
+        return self::$httpClient;
+    }
+
     private $_config;
 
     public function setConfig(ConfigResponse $config)
@@ -254,10 +299,33 @@ class Module extends BaseModule implements BootstrapInterface
         return $this->_currentPage;
     }
 
-    private function getNitroConfig(): ConfigResponse
+    /**
+     * The config from the memory of the process ([[$configMemoryCacheDuration]]), the server page cache or the api.
+     */
+    private function resolveNitroConfig(): ConfigResponse
+    {
+        $key = $this->token . '|' . $this->host;
+
+        if ($this->configMemoryCacheDuration > 0 && isset(self::$memoryConfigs[$key]) && self::$memoryConfigs[$key][0] > time()) {
+            return self::$memoryConfigs[$key][1];
+        }
+
+        $config = YII_ENV_PROD && $this->serverPageCache ? Yii::$app->cache->getOrSet(['flyo', 'config'], fn () => $this->getNitroConfig(), $this->serverPageCacheDuration, new VersionCacheDependency()) : $this->getNitroConfig();
+
+        if ($this->configMemoryCacheDuration > 0) {
+            self::$memoryConfigs[$key] = [time() + $this->configMemoryCacheDuration, $config];
+        }
+
+        return $config;
+    }
+
+    /**
+     * Requests the nitro config from the api.
+     */
+    protected function getNitroConfig(): ConfigResponse
     {
         Yii::beginProfile('flyo-config', __METHOD__);
-        $config = (new ConfigApi(null, Configuration::getDefaultConfiguration()))->config();
+        $config = (new ConfigApi(self::getHttpClient(), Configuration::getDefaultConfiguration()))->config();
         Yii::endProfile('flyo-config', __METHOD__);
         return $config;
     }
@@ -271,7 +339,7 @@ class Module extends BaseModule implements BootstrapInterface
     {
         if (self::$versionApi === null) {
             Yii::beginProfile('flyo-version', __METHOD__);
-            $versionApi = (new VersionApi(null, Configuration::getDefaultConfiguration()))->version();
+            $versionApi = (new VersionApi(self::getHttpClient(), Configuration::getDefaultConfiguration()))->version();
             Yii::endProfile('flyo-version', __METHOD__);
 
             Yii::debug([
@@ -297,6 +365,9 @@ class Module extends BaseModule implements BootstrapInterface
 
         Configuration::setDefaultConfiguration($config);
 
+        // the version is cached for one request, a worker serves many requests with the same process
+        self::$versionApi = null;
+
         // Live edit is a pure frontend concern: whenever a page is rendered by a web application the nitro js bridge
         // and its boot script are registered. This is independent of whether a project uses the Editable widget or not.
         if ($app instanceof Application && $this->getIsLiveEditEnabled()) {
@@ -307,9 +378,7 @@ class Module extends BaseModule implements BootstrapInterface
             });
         }
 
-        $configApi = YII_ENV_PROD && $this->serverPageCache ? Yii::$app->cache->getOrSet(['flyo', 'config'], fn () => $this->getNitroConfig(), $this->serverPageCacheDuration, new VersionCacheDependency()) : $this->getNitroConfig();
-
-        $this->setConfig($configApi);
+        $this->setConfig($this->resolveNitroConfig());
 
         $rules = [];
         foreach ($this->config->getPages() as $page) {

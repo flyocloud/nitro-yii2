@@ -28,7 +28,7 @@ class EntityAction extends Action
     public function run()
     {
         try {
-            $api = new EntitiesApi(null, Configuration::getDefaultConfiguration());
+            $api = new EntitiesApi(Module::getHttpClient(), Configuration::getDefaultConfiguration());
 
             /** @var Entity $entity */
             $entity = call_user_func($this->finder, $api);
