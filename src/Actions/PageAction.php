@@ -23,9 +23,9 @@ class PageAction extends Action
 
         Yii::beginProfile('flyo-page-'.$pathOrSlug, __METHOD__);
         if (empty($pathOrSlug)) {
-            $page = (new PagesApi(null, Configuration::getDefaultConfiguration()))->home();
+            $page = (new PagesApi(Module::getHttpClient(), Configuration::getDefaultConfiguration()))->home();
         } else {
-            $page = (new PagesApi(null, Configuration::getDefaultConfiguration()))->page($pathOrSlug);
+            $page = (new PagesApi(Module::getHttpClient(), Configuration::getDefaultConfiguration()))->page($pathOrSlug);
         }
         Yii::endProfile('flyo-page-'.$pathOrSlug, __METHOD__);
 

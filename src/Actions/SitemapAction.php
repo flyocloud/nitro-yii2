@@ -5,6 +5,7 @@ namespace Flyo\Yii\Actions;
 use Flyo\Api\SitemapApi;
 use Flyo\Configuration;
 use Flyo\Model\SitemapinterfaceInner;
+use Flyo\Yii\Module;
 use Yii;
 use yii\base\Action;
 use yii\base\InvalidConfigException;
@@ -37,7 +38,7 @@ class SitemapAction extends Action
         Yii::$app->response->format = Response::FORMAT_RAW;
         Yii::$app->response->headers->add('Content-Type', 'text/xml');
 
-        return $this->generateXml((new SitemapApi(null, Configuration::getDefaultConfiguration()))->sitemap());
+        return $this->generateXml((new SitemapApi(Module::getHttpClient(), Configuration::getDefaultConfiguration()))->sitemap());
     }
 
     /**
